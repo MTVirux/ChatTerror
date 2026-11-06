@@ -2,6 +2,7 @@ using System.Text.Json;
 using ChatTerror.Protocol;
 using ChatTerror.Server.Data;
 using ChatTerror.Server.Push;
+using ChatTerror.Server.Usage;
 
 namespace ChatTerror.Server.Relay;
 
@@ -25,7 +26,7 @@ public sealed partial class RelaySocketHandler
         var error = CheckTell(conn, frame, out var recipientInstall, out var recipient);
         if (error != null)
         {
-            conn.Send(new TellResultFrame(frame.Id, false, error));
+            RefuseTell(conn, frame.Id, error);
             return;
         }
 
@@ -42,7 +43,7 @@ public sealed partial class RelaySocketHandler
 
             if (!store.EnqueueTell(frame.Id, install, copy.Target, conn.InstallId, senderKey, copy.Envelope))
             {
-                conn.Send(new TellResultFrame(frame.Id, false, TellErrors.NotPaired));
+                RefuseTell(conn, frame.Id, TellErrors.NotPaired);
                 return;
             }
             var tell = new TellFrame(frame.Id, conn.InstallId, copy.Envelope, senderKey);
@@ -61,7 +62,14 @@ public sealed partial class RelaySocketHandler
             }
         }
 
+        usage.Add(UsageMetric.Tells);
         conn.Send(new TellResultFrame(frame.Id, true));
+    }
+
+    private void RefuseTell(Conn conn, string tellId, string error)
+    {
+        usage.Add(UsageMetric.Rejected);
+        conn.Send(new TellResultFrame(tellId, false, error));
     }
 
     private static bool IsRecipientPluginCopy(TellCopy copy) => !copy.Self && copy.Target == TellTargets.Plugin;

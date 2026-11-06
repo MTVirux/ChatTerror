@@ -105,6 +105,10 @@ public sealed class ConnectionRegistry
 
     public IEnumerable<Conn> DevicesOf(string installId) => devices.Values.Where(conn => conn.InstallId == installId);
 
+    public IEnumerable<string> ConnectedInstallIds => plugins.Keys;
+
+    public IEnumerable<string> ConnectedDeviceIds => devices.Keys;
+
     public void Add(Conn conn)
     {
         Conn? replaced = null;

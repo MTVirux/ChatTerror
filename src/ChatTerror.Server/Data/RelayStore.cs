@@ -107,6 +107,7 @@ public sealed partial class RelayStore
         Execute(Schema);
         Execute(TellSchema);
         Execute(FriendSchema);
+        Execute(UsageSchema);
         AddInstallLastSeen();
         Execute(InstallIndexes);
     }

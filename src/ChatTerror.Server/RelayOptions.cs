@@ -48,6 +48,11 @@ public sealed class RelayOptions
 
     public int PortraitRequestsPerMinute { get; set; } = 120;
 
+    public int StatsRequestsPerMinute { get; set; } = 60;
+
+    // Off makes /api/stats return 404. The counts are still kept and logged.
+    public bool PublicStats { get; set; } = true;
+
     public int InstallsPerHour { get; set; } = 5;
 
     // Across all clients, so a large pool of addresses cannot fill the database.

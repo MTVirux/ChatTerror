@@ -6,6 +6,9 @@ export default defineConfig({
   build: {
     outDir: "../src/ChatTerror.Server/wwwroot",
     emptyOutDir: true,
+    rolldownOptions: {
+      input: { index: "index.html", stats: "stats/index.html" },
+    },
   },
   test: {
     environment: "node",
