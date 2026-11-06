@@ -147,6 +147,8 @@ All settings live under `Relay` and default to the values below. Set them as env
 | `Relay__MaxConcurrentConnections` | `10000` | Kestrel connection limit. |
 | `Relay__MaxConcurrentUpgradedConnections` | `5000` | Kestrel WebSocket connection limit. |
 | `Relay__MaxRequestBodyBytes` | `16384` | Maximum REST request body size. |
+| `Relay__PublicStats` | `true` | Serves hourly usage totals at `/api/stats`. When off it returns 404, but counts are still kept and logged. |
+| `Relay__StatsRequestsPerMinute` | `60` | `/api/stats` requests per minute per IP. |
 
 ## Privacy
 
@@ -156,6 +158,7 @@ All settings live under `Relay` and default to the values below. Set them as env
 - The secret half of a friend code never reaches the relay, so it can't complete a pairing or swap a key or scope in one.
 - Push notifications carry the same end-to-end encrypted payload, decrypted on the phone by the service worker. The push service (Google, Apple, Mozilla) sees only ciphertext.
 - The relay can still see metadata: when you are online, which phone receives how much traffic, and IP addresses.
+- The relay keeps hourly totals of relayed frames, tells, rejected frames and pushes for 7 days, and counts how many installs and devices were active. These are plain counts with no ids. They are public at `/api/stats` unless `Relay__PublicStats` is off.
 - The 6 digit pairing code is derived from both public keys and the secret half of the pairing code, which the relay never sees, so a malicious relay cannot swap keys during pairing without the numbers differing. Compare it every time.
 - The plugin keeps a history for backlog (500 messages per channel on each character by default, with every tell partner counted as its own channel), saved encrypted with Windows data protection so phones catch up after a reload or game restart. Phones cache history locally; you can clear it or unpair from the phone settings.
 
