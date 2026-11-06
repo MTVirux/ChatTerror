@@ -7,6 +7,7 @@ using ChatTerror.Protocol;
 using ChatTerror.Server.Api;
 using ChatTerror.Server.Data;
 using ChatTerror.Server.Push;
+using ChatTerror.Server.Usage;
 using Microsoft.Extensions.Options;
 
 namespace ChatTerror.Server.Relay;
@@ -17,6 +18,7 @@ public sealed partial class RelaySocketHandler(
     IPushSender push,
     IOptions<RelayOptions> options,
     TimeProvider time,
+    UsageCounter usage,
     ILogger<RelaySocketHandler> log)
 {
     public const int PreAuthMaxBytes = 4096;
@@ -106,7 +108,7 @@ public sealed partial class RelaySocketHandler(
 
             if (message.Kind == Kind.TooLarge)
             {
-                conn.Send(new ErrorFrame(RelayErrors.TooLarge));
+                Reject(conn, RelayErrors.TooLarge);
                 conn.Close(WebSocketCloseStatus.MessageTooBig, "Frame too large");
             }
             else if (!conn.IsAuthenticated)
@@ -132,13 +134,13 @@ public sealed partial class RelaySocketHandler(
         {
             // Senders wait for a tellResult, so a dropped tell must still get one.
             if (Parse(message) is TellSendFrame tell)
-                conn.Send(new TellResultFrame(tell.Id, false, TellErrors.RateLimited));
+                RefuseTell(conn, tell.Id, TellErrors.RateLimited);
             else
-                conn.Send(new ErrorFrame(RelayErrors.RateLimited));
+                Reject(conn, RelayErrors.RateLimited);
         }
         else if (Parse(message) is not { } frame)
         {
-            conn.Send(new ErrorFrame(RelayErrors.BadFrame));
+            Reject(conn, RelayErrors.BadFrame);
         }
         else if (conn.Role == RelayRoles.Plugin)
         {
@@ -281,15 +283,27 @@ public sealed partial class RelaySocketHandler(
             case SendFrame { To: { } to } send:
                 var target = OwnDevice(plugin, to);
                 if (target == null)
-                    plugin.Send(new ErrorFrame(RelayErrors.UnknownDevice));
+                {
+                    Reject(plugin, RelayErrors.UnknownDevice);
+                }
                 else if (target.Status != DeviceStatus.Active)
-                    plugin.Send(new ErrorFrame(RelayErrors.NotApproved));
+                {
+                    Reject(plugin, RelayErrors.NotApproved);
+                }
                 else if (Encode(new MsgFrame(RelayRoles.Plugin, send.Payload)) is not { } msg)
-                    plugin.Send(new ErrorFrame(RelayErrors.TooLarge));
+                {
+                    Reject(plugin, RelayErrors.TooLarge);
+                }
                 else if (registry.Device(to) is { } online)
+                {
                     online.SendEncoded(msg);
+                    usage.Add(UsageMetric.Frames);
+                }
                 else if (send.Notify && target.Push is { } subscription)
+                {
                     _ = PushAsync(target, subscription, JsonSerializer.Serialize(new { p = send.Payload, d = target.Id }), send.Ttl);
+                    usage.Add(UsageMetric.Frames);
+                }
                 break;
 
             case TellSendFrame tell:
@@ -308,7 +322,7 @@ public sealed partial class RelaySocketHandler(
                 var device = OwnDevice(plugin, decision.DeviceId);
                 if (device == null)
                 {
-                    plugin.Send(new ErrorFrame(RelayErrors.UnknownDevice));
+                    Reject(plugin, RelayErrors.UnknownDevice);
                 }
                 else if (decision.Approved)
                 {
@@ -328,7 +342,7 @@ public sealed partial class RelaySocketHandler(
                 break;
 
             default:
-                plugin.Send(new ErrorFrame(RelayErrors.BadFrame));
+                Reject(plugin, RelayErrors.BadFrame);
                 break;
         }
     }
@@ -337,7 +351,7 @@ public sealed partial class RelaySocketHandler(
     {
         if (frame is not (SendFrame or TellSendFrame or TellAckFrame))
         {
-            conn.Send(new ErrorFrame(RelayErrors.BadFrame));
+            Reject(conn, RelayErrors.BadFrame);
             return;
         }
 
@@ -350,7 +364,7 @@ public sealed partial class RelaySocketHandler(
         }
         if (device.Status != DeviceStatus.Active)
         {
-            conn.Send(new ErrorFrame(RelayErrors.NotApproved));
+            Reject(conn, RelayErrors.NotApproved);
             return;
         }
 
@@ -363,12 +377,22 @@ public sealed partial class RelaySocketHandler(
                 AckTells(conn, ack);
                 break;
             case SendFrame send when Encode(new MsgFrame(conn.Id, send.Payload)) is { } msg:
-                registry.Plugin(conn.InstallId)?.SendEncoded(msg);
+                if (registry.Plugin(conn.InstallId) is { } plugin)
+                {
+                    plugin.SendEncoded(msg);
+                    usage.Add(UsageMetric.Frames);
+                }
                 break;
             default:
-                conn.Send(new ErrorFrame(RelayErrors.TooLarge));
+                Reject(conn, RelayErrors.TooLarge);
                 break;
         }
+    }
+
+    private void Reject(Conn conn, string code)
+    {
+        usage.Add(UsageMetric.Rejected);
+        conn.Send(new ErrorFrame(code));
     }
 
     // Escaping can make the relayed frame larger than the one received, so the cap is checked on the output.
@@ -388,17 +412,20 @@ public sealed partial class RelaySocketHandler(
         if (bodyBytes > MaxPushBodyBytes)
         {
             log.LogWarning("Skipped push to device {DeviceId} of install {InstallId}: body is {Length} bytes", device.Id, device.InstallId, bodyBytes);
+            usage.Add(UsageMetric.PushFailures);
             return;
         }
         if (!PushEndpointGuard.IsPushService(subscription.Endpoint, pushServiceHosts))
         {
             log.LogWarning("Skipped push to device {DeviceId} of install {InstallId}: endpoint is not a known push service", device.Id, device.InstallId);
+            usage.Add(UsageMetric.PushFailures);
             return;
         }
         var urgent = ttl != null;
         if (!pushLimiter.TryAcquire(device.InstallId, urgent))
         {
             log.LogWarning("Skipped push to device {DeviceId} of install {InstallId}: too many pushes in flight", device.Id, device.InstallId);
+            usage.Add(UsageMetric.PushFailures);
             return;
         }
 
@@ -406,12 +433,15 @@ public sealed partial class RelaySocketHandler(
         {
             using var timeout = new CancellationTokenSource(options.Value.PushTimeout);
             var ttlSeconds = Math.Clamp(ttl ?? WebPushSender.DefaultTtlSeconds, 1, WebPushSender.DefaultTtlSeconds);
-            if (await push.SendAsync(subscription, body, ttlSeconds, timeout.Token) == PushResult.Gone)
+            var result = await push.SendAsync(subscription, body, ttlSeconds, timeout.Token);
+            if (result == PushResult.Gone)
                 store.ClearPush(device.Id, subscription.Endpoint);
+            usage.Add(result == PushResult.Ok ? UsageMetric.Pushes : UsageMetric.PushFailures);
         }
         catch (Exception ex)
         {
             log.LogWarning(ex, "Push to device {DeviceId} of install {InstallId} failed", device.Id, device.InstallId);
+            usage.Add(UsageMetric.PushFailures);
         }
         finally
         {
