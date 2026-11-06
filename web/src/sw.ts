@@ -1,7 +1,7 @@
 import { alertNotificationOptions } from "./core/alerts";
 import { notificationTitle, routePush, type RoutedPush } from "./core/pushRoute";
 import { FETCHED_AT_HEADER, isCacheable, isFresh } from "./core/portraitCache";
-import { referencedAssets, staleAssets } from "./core/shell";
+import { isStandalonePage, referencedAssets, staleAssets } from "./core/shell";
 import { itemKey } from "./ui/channels";
 import { accountLink } from "./ui/place";
 
@@ -77,7 +77,7 @@ async function portrait(event: FetchEvent): Promise<Response> {
 self.addEventListener("fetch", (event) => {
   const request = event.request;
   const url = new URL(request.url);
-  if (request.method !== "GET" || url.origin !== self.location.origin) return;
+  if (request.method !== "GET" || url.origin !== self.location.origin || isStandalonePage(url.pathname)) return;
   if (request.mode === "navigate") event.respondWith(networkFirst(request));
   else if (url.pathname.startsWith("/assets/")) event.respondWith(cacheFirst(request));
   else if (url.pathname === "/api/portrait") event.respondWith(portrait(event));
@@ -117,7 +117,7 @@ self.addEventListener("push", (event) => {
 
 async function focusApp(deviceId?: string, chat?: string) {
   const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-  const existing = windows[0];
+  const existing = windows.find((w) => !isStandalonePage(new URL(w.url).pathname));
   if (existing) {
     if (deviceId) existing.postMessage({ type: "openAccount", deviceId, chat });
     await existing.focus();
