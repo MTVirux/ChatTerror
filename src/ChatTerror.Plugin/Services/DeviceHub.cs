@@ -106,11 +106,14 @@ public sealed class DeviceHub : IDisposable
         History.Add(item);
         foreach (var session in sessions.Values)
         {
-            // A delayed push is a second send of the line, since holding this sealed payload back would break seq order.
+            var online = onlineDevices.Contains(session.DeviceId);
             var notify = session.ShouldNotify(item, filter);
-            if (notify && !onlineDevices.Contains(session.DeviceId) && TryQueueAwayCheck(session.Alerts.WaitSeconds, () => PushChat(session, item)))
+            if (notify && !online && TryQueueAwayCheck(session.Alerts.WaitSeconds, () => PushChat(session, item)))
                 notify = false;
-            SendTo(session, new ChatPayload(item), notify);
+
+            // The relay drops a line for an offline phone unless it notifies. The phone gets it from the backlog once it connects.
+            if (online || notify)
+                SendTo(session, new ChatPayload(item), notify);
         }
     }
 
@@ -139,9 +142,10 @@ public sealed class DeviceHub : IDisposable
             SendTo(session, result, false);
     }
 
+    // Offline phones get the settings when they connect.
     public void BroadcastSettings()
     {
-        foreach (var session in sessions.Values)
+        foreach (var session in sessions.Values.Where(s => onlineDevices.Contains(s.DeviceId)))
             SendTo(session, BuildSettings(), false);
     }
 
