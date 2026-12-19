@@ -21,6 +21,14 @@ export async function registerServiceWorker(): Promise<ServiceWorkerRegistration
   }
 }
 
+// Some browsers don't expose the key, in which case the subscription is assumed to be fine.
+function usesKey(subscription: PushSubscription, key: Uint8Array): boolean {
+  const current = subscription.options?.applicationServerKey;
+  if (!current) return true;
+  const bytes = new Uint8Array(current);
+  return bytes.length === key.length && bytes.every((byte, i) => byte === key[i]);
+}
+
 export function createPushControl(api: Api): PushControl {
   return {
     async enable(token, prompt = true) {
@@ -30,9 +38,14 @@ export function createPushControl(api: Api): PushControl {
       await registerServiceWorker();
       const registration = await navigator.serviceWorker.ready;
       const { publicKey } = await api.getVapid();
-      const subscription =
-        (await registration.pushManager.getSubscription()) ??
-        (await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: decode(publicKey) }));
+      const applicationServerKey = decode(publicKey);
+      let subscription = await registration.pushManager.getSubscription();
+      // A relay whose VAPID keys changed can't push to a subscription made with the old ones.
+      if (subscription && !usesKey(subscription, applicationServerKey)) {
+        await subscription.unsubscribe();
+        subscription = null;
+      }
+      subscription ??= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey });
       const json = subscription.toJSON();
       if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) return false;
       const body: PushSubscriptionBody = { endpoint: json.endpoint, keys: { p256dh: json.keys.p256dh, auth: json.keys.auth } };
