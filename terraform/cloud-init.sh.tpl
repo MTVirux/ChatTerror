@@ -146,7 +146,10 @@ if [ ! -d src/.git ]; then
 fi
 git_auth -C src fetch --depth 1 origin "$ref"
 git -C src checkout -f FETCH_HEAD
-docker compose up -d --build
+# --pull and pull fetch patched base images, which --build alone never does.
+docker compose build --pull relay
+docker compose pull caddy
+docker compose up -d
 docker image prune -f
 EOF
 chmod +x /opt/chatterror/deploy.sh
