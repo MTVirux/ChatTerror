@@ -92,7 +92,8 @@ ${fqdn} {
 }
 EOF
 
-# Fixed subnet so the relay can trust X-Forwarded-For from Caddy only.
+# Fixed subnets so the relay can trust X-Forwarded-For from Caddy only. Without
+# an IPv6 one, every IPv6 client would reach Caddy as the same gateway address.
 cat > /opt/chatterror/compose.yaml <<'EOF'
 services:
   relay:
@@ -100,7 +101,7 @@ services:
     restart: unless-stopped
     environment:
       Relay__VapidSubject: "mailto:${acme_email}"
-      Relay__TrustedProxies: "172.30.0.0/24"
+      Relay__TrustedProxies: "172.30.0.0/24,fd00:172:30::/64"
     volumes:
       - /mnt/data/relay:/data
     networks: [web]
@@ -121,9 +122,11 @@ services:
 
 networks:
   web:
+    enable_ipv6: true
     ipam:
       config:
         - subnet: 172.30.0.0/24
+        - subnet: fd00:172:30::/64
 EOF
 
 cat > /opt/chatterror/deploy.sh <<'EOF'
